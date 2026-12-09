@@ -1,0 +1,46 @@
+#!/bin/sh /etc/rc.common
+# luci-app-nfs: 开机生成 NFSv4 导出 + 处理客户端挂载点
+# 导出生成必须先于 S99nfsd 启动，故 START 取 45（底本值与之一致）。
+
+START=45
+STOP=99
+NAME="nfs"
+
+nfs_mount() {
+	local cfg="$1" enabled target source options delay
+
+	config_get_bool enabled "$cfg" enabled 0
+	config_get target "$cfg" target
+	config_get source "$cfg" source
+	config_get options "$cfg" options "vers=4.1,rw,proto=tcp,hard,timeo=200,retrans=2"
+	config_get delay "$cfg" delay 0
+
+	[ -n "$target" ] && [ -n "$source" ] || return 0
+
+	if [ "$enabled" = "1" ]; then
+		grep -qs "$target" /proc/mounts && return 0
+		[ "$delay" -gt 0 ] 2>/dev/null && {
+			logger -t "$NAME" "等待 ${delay}s 后挂载 $source"
+			sleep "$delay"
+		}
+		mkdir -p "$target"
+		logger -t "$NAME" "挂载 $source 到 $target"
+		mount -t nfs -o "$options" "$source" "$target"
+	elif [ "$enabled" = "0" ]; then
+		grep -qs "$target" /proc/mounts || return 0
+		umount -fr "$target" 2>/dev/null
+	fi
+}
+
+start() {
+	# 1) 先按 uci 重新生成 NFSv4 导出（不启服务，交给 S99nfsd）
+	[ -x /usr/sbin/nfs-v4-gen ] && /usr/sbin/nfs-v4-gen --gen-only >/dev/null 2>&1
+
+	# 2) 再处理客户端挂载
+	config_load "$NAME"
+	config_foreach nfs_mount mount
+}
+
+stop() {
+	/usr/sbin/exportfs -au >/dev/null 2>&1
+}

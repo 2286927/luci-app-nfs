@@ -1,0 +1,10 @@
+config globals 'globals'
+	option pseudo_root '/mnt'
+	option pseudo_clients '*'
+
+config share
+	option enabled '0'
+	option path '/mnt/sda1'
+	option clients '*'
+	option options 'rw,sync,no_subtree_check'
+	option fsid ''

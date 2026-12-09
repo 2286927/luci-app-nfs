@@ -1,0 +1,212 @@
+#!/bin/sh
+# luci-app-nfs: 把 /etc/config/nfs 转成 NFSv4 专用的 /etc/exports
+#
+# 为什么需要它：OpenWrt 21.02+ 起 NFSv4 服务端只认 /etc/exports，
+# 且必须有 fsid=0 伪根 + 每个共享唯一 fsid(1-255)。旧的 uci→v3 exports
+# 生成方式在 v4 下必然失败（报 "no export entry for ..." / access denied）。
+#
+# 用法：
+#   nfs-v4-gen              生成 exports 并重启 nfsd
+#   nfs-v4-gen --gen-only   只生成，不动服务（开机时由 init.d/nfs 调用）
+
+. /lib/functions.sh
+
+EXPORTS=/etc/exports
+LOG_TAG=nfs-v4-gen
+GEN_ONLY=0
+
+[ "$1" = "--gen-only" ] && GEN_ONLY=1
+
+log() { logger -t "$LOG_TAG" "$1"; }
+
+config_load nfs
+
+# ── 伪根来源 ──────────────────────────────────────────────────
+# 优先读 globals 段。若不存在（首次装本 App，配置还是老的写法：
+# 把 fsid=0 / nohide 写在 share 的 options 里），则从现有 share 推断，
+# 这样升级不会放宽权限，也不会重复生成 nohide。
+config_get pseudo_root globals pseudo_root ""
+config_get pseudo_clients globals pseudo_clients ""
+config_get pseudo_options globals pseudo_options ""
+
+pseudo_base_opts=""
+
+detect_root() {
+	local cfg="$1" enabled path clients options
+	config_get_bool enabled "$cfg" enabled 0
+	[ "$enabled" = "1" ] || return 0
+	config_get path "$cfg" path
+	config_get clients "$cfg" clients '*'
+	config_get options "$cfg" options ''
+	case ",$options," in
+		*,fsid=0,*)
+			pseudo_root="$path"
+			pseudo_clients="$clients"
+			pseudo_base_opts="$options"
+			log "从现有配置推断伪根: $path clients=$clients"
+			;;
+	esac
+}
+
+if [ -z "$pseudo_root" ]; then
+	pseudo_root="/mnt"
+	pseudo_clients=""
+	config_foreach detect_root share
+	[ -n "$pseudo_clients" ] || pseudo_clients="*"
+fi
+
+used=" "
+
+# 去掉 options 里由本生成器统一管理的项，避免重复
+clean_opts() {
+	local t keep="" oldifs="$IFS"
+	IFS=','
+	for t in $1; do
+		case "$t" in
+			fsid=*|nohide) continue ;;
+		esac
+		[ -n "$t" ] || continue
+		keep="${keep:+$keep,}$t"
+	done
+	IFS="$oldifs"
+	echo "$keep"
+}
+
+# 取某目录所在文件系统的类型（取最长匹配的挂载点）
+fs_type_of() {
+	local dir="$1" mp fstype best="" bestlen=-1
+	while read -r _dev mp fstype _rest; do
+		[ -n "$mp" ] || continue
+		if [ "$mp" = "/" ]; then
+			case "$dir" in
+				/*) [ "$bestlen" -lt 1 ] && { bestlen=1; best="$fstype"; } ;;
+			esac
+			continue
+		fi
+		case "$dir" in
+			"$mp"|"$mp"/*) [ "${#mp}" -gt "$bestlen" ] && { bestlen=${#mp}; best="$fstype"; } ;;
+		esac
+	done < /proc/mounts
+	echo "$best"
+}
+
+fsid_taken() {
+	case "$used" in
+		*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
+next_fsid() {
+	local n=0
+	while [ "$n" -lt 255 ]; do
+		n=$((n + 1))
+		fsid_taken "$n" || { echo "$n"; return 0; }
+	done
+	echo ""
+}
+
+# gen_share 在同一 shell 内累加 used（config_foreach 不是 subshell）
+gen_share() {
+	local cfg="$1" enabled path clients options fsid
+
+	config_get_bool enabled "$cfg" enabled 0
+	[ "$enabled" = "1" ] || return 0
+
+	config_get path "$cfg" path
+	config_get clients "$cfg" clients '*'
+	config_get options "$cfg" options ""
+	config_get fsid "$cfg" fsid
+
+	options="$(clean_opts "$options")"
+	[ -n "$options" ] || options="rw,sync,no_subtree_check"
+
+	[ -n "$path" ] || return 0
+	# 伪根自身已在前面单独导出，跳过
+	[ "$path" = "$pseudo_root" ] && return 0
+
+	if [ ! -d "$path" ]; then
+		log "跳过不存在的目录: $path"
+		return 0
+	fi
+
+	case "$path" in
+		"$pseudo_root"/*) : ;;
+		*) log "警告: $path 不在伪根 $pseudo_root 之下，NFSv4 客户端将无法访问" ;;
+	esac
+
+	if [ -n "$fsid" ]; then
+		if fsid_taken "$fsid"; then
+			log "fsid=$fsid 已被占用，改为自动分配: $path"
+			fsid=""
+		fi
+	fi
+	if [ -z "$fsid" ]; then
+		fsid="$(next_fsid)"
+	fi
+	if [ -z "$fsid" ]; then
+		log "fsid 已用尽(1-255)，跳过: $path"
+		return 0
+	fi
+
+	used="$used$fsid "
+	echo "$path $clients($options,fsid=$fsid,nohide)"
+	log "导出 $path clients=$clients fsid=$fsid"
+}
+
+{
+	echo "# 由 luci-app-nfs 自动生成（NFSv4），请勿手工编辑"
+	echo "# 伪根: $pseudo_root (fsid=0)；客户端路径为 <host>:<相对伪根的路径>"
+	echo
+
+	pseudo_ok=0
+
+	if [ ! -d "$pseudo_root" ]; then
+		log "错误: 伪根目录不存在: $pseudo_root"
+	else
+		ptype="$(fs_type_of "$pseudo_root")"
+		case "$ptype" in
+			overlay|overlayfs|tmpfs|ramfs|squashfs|proc|sysfs)
+				log "错误: 伪根 $pseudo_root 位于 $ptype 文件系统，该类型不支持 NFS 导出。" \
+					"请改用 ext4/f2fs 分区上的目录（例如 /mnt/mmcblk0p1 这类真实挂载点）"
+				;;
+			"")
+				log "错误: 无法识别 $pseudo_root 所在文件系统，已放弃导出"
+				;;
+			*)
+				root_opts=""
+				if [ -n "$pseudo_options" ]; then
+					root_opts="$(clean_opts "$pseudo_options")"
+				fi
+				if [ -z "$root_opts" ] && [ -n "$pseudo_base_opts" ]; then
+					root_opts="$(clean_opts "$pseudo_base_opts")"
+				fi
+				[ -n "$root_opts" ] || root_opts="ro,sync,no_subtree_check"
+				echo "$pseudo_root $pseudo_clients($root_opts,fsid=0)"
+				used=" 0 "
+				pseudo_ok=1
+				log "伪根 $pseudo_root clients=$pseudo_clients opts=$root_opts fsid=0 (fs=$ptype)"
+				;;
+		esac
+	fi
+
+	if [ "$pseudo_ok" = "1" ]; then
+		config_foreach gen_share share
+	else
+		echo "# 未生成任何导出：伪根不可用，详见 logread -e nfs-v4-gen"
+	fi
+} > "$EXPORTS"
+
+if [ "$GEN_ONLY" = "0" ]; then
+	if [ -x /etc/init.d/nfsd ]; then
+		/etc/init.d/nfsd restart >/dev/null 2>&1
+		log "已重启 nfsd 使导出生效"
+	elif [ -x /etc/init.d/nfs ]; then
+		/etc/init.d/nfs reload >/dev/null 2>&1
+		log "已重载 nfs 使导出生效"
+	else
+		log "未找到 nfsd/nfs 服务脚本，导出仅写入文件"
+	fi
+fi
+
+exit 0
