@@ -71,7 +71,7 @@ CONFIG_PACKAGE_nfs-utils-v4=y
 
 ## 已知限制
 
-- **R68S 不能做 NFSv4 服务端**：`/` 是 overlayfs，内核禁止导出。页面会红字提示，
+- **overlayfs 不能做 NFSv4 服务端**：`/` 是 overlayfs，内核禁止导出。页面会红字提示，
   生成器也不会写出无效导出。它的用途是客户端挂载（`mount` 段照常可用）。
 - 伪根固定只读（可配 `globals.pseudo_options` 覆盖），客户端写入走子共享。
 - 只做 NFSv4。需要 v3 并存时不要装本包。
