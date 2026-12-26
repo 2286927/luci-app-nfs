@@ -154,10 +154,15 @@ jobs:
           CONFIG_PACKAGE_nfs-utils-v4=y
           CONFIG_PACKAGE_nfs-kernel-server-v4=y
           CONFIG_PACKAGE_luci-app-nfs=y
+          # luci-app-nfs ships no htdocs (no CSS/JS) and its Lua must stay byte-identical
+          # to source. Disabling CSSTIDY also avoids the csstidy/host build-dep, whose
+          # upstream git archive currently fails PKG_HASH verification (download drift).
+          # CONFIG_LUCI_CSSTIDY is not set
+          # CONFIG_LUCI_SRCDIET is not set
           EOF
           make defconfig
           echo "--- .config symbols of interest ---"
-          grep -nE 'luci-app-nfs|nfs-utils-v4|nfs-kernel-server-v4|mount-utils|luci-compat|luci-lua-runtime' .config || true
+          grep -nE 'luci-app-nfs|nfs-utils-v4|nfs-kernel-server-v4|mount-utils|luci-compat|luci-lua-runtime|LUCI_CSSTIDY|LUCI_SRCDIET' .config || true
           # HARD GUARD for the root cause: a mis-included luci.mk or an unmet
           # dependency makes defconfig silently drop the symbol; fail loudly.
           grep -q '^CONFIG_PACKAGE_luci-app-nfs=y$' .config || {
