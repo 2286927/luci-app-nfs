@@ -27,7 +27,7 @@ local BAD_FS = {
 }
 
 m = Map("nfs", translate("NFSv4 管理"),
-	translate("管理 NFSv4 共享导出与客户端挂载。NFSv4 只认 /etc/exports，" +
+	translate("管理 NFSv4 共享导出与客户端挂载。NFSv4 只认 /etc/exports，" ..
 		"且必须有 fsid=0 伪根；本页保存后会自动生成该文件并重启 nfsd。"))
 
 -- ── 全局：伪根 ──────────────────────────────────────────────
@@ -37,7 +37,7 @@ s.anonymous = true
 s.addremove = false
 
 pr = s:option(Value, "pseudo_root", translate("伪根目录"),
-	translate("客户端看到的根。例如伪根为 /mnt、共享为 /mnt/sda1 时，" +
+	translate("客户端看到的根。例如伪根为 /mnt、共享为 /mnt/sda1 时，" ..
 		"客户端挂载路径写 服务器:/sda1（不是 /mnt/sda1）。"))
 pr.default  = "/mnt"
 pr.datatype = "directory"
@@ -49,7 +49,7 @@ pc.default = "*"
 pc.rmempty = false
 
 po = s:option(Value, "pseudo_options", translate("伪根导出选项"),
-	translate("留空=自动：沿用原 fsid=0 那条共享的选项；若没有则用 ro,sync,no_subtree_check。" +
+	translate("留空=自动：沿用原 fsid=0 那条共享的选项；若没有则用 ro,sync,no_subtree_check。" ..
 		"伪根一般保持只读，客户端写入走下面的子共享。"))
 po.placeholder = "ro,sync,no_subtree_check"
 po.optional    = true
@@ -104,7 +104,7 @@ cl.default     = "*"
 cl.rmempty     = false
 
 op = s:option(Value, "options", translate("导出选项"),
-	translate("常用：rw 读写、ro 只读、sync 同步写、no_subtree_check 提升性能。" +
+	translate("常用：rw 读写、ro 只读、sync 同步写、no_subtree_check 提升性能。" ..
 		"客户端以 root 写入时必须加 no_root_squash，否则 root 会被映射成匿名用户而写不进去。"))
 op.placeholder = "rw,sync,no_subtree_check"
 op.default     = "rw,sync,no_subtree_check"
