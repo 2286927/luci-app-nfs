@@ -197,7 +197,10 @@ gen_share() {
 	fi
 } > "$EXPORTS"
 
-if [ "$GEN_ONLY" = "0" ]; then
+# 只有真的生成了导出才去动服务：pseudo_ok=0 时（例如伪根落在 overlay/tmpfs，
+# 内核禁止导出）重启 nfsd 毫无意义，还会把 nfsdcld 拉起来空转刷
+# "cld_pipe_read_msg: pipe read failed: Broken pipe" 日志。
+if [ "$GEN_ONLY" = "0" ] && [ "$pseudo_ok" = "1" ]; then
 	if [ -x /etc/init.d/nfsd ]; then
 		/etc/init.d/nfsd restart >/dev/null 2>&1
 		log "已重启 nfsd 使导出生效"
@@ -207,6 +210,8 @@ if [ "$GEN_ONLY" = "0" ]; then
 	else
 		log "未找到 nfsd/nfs 服务脚本，导出仅写入文件"
 	fi
+elif [ "$GEN_ONLY" = "0" ]; then
+	log "未生成导出，跳过 nfsd 重启"
 fi
 
 exit 0
