@@ -178,7 +178,13 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SDK_DIR"
-          make package/luci-app-nfs/compile -j"$(nproc)" V=s 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          # NO_DEPS=1 (include/subdir.mk): build ONLY this package's own build/package
+          # steps. The generated tmp/.packagedeps would otherwise pull in the whole
+          # runtime dependency closure (rpcd/ubus/nfs-kernel-server/kmods/toolchain =
+          # full firmware build). luci-app-nfs is LUCI_PKGARCH:=all and its
+          # Build/Compile is empty (no src/Makefile), so nothing else is required to
+          # produce the .apk; runtime deps are declared in its package metadata.
+          make package/luci-app-nfs/compile NO_DEPS=1 -j"$(nproc)" V=s 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           echo "compile finished; tail of build.log:"
           tail -n 15 "$GITHUB_WORKSPACE/build.log"
 
