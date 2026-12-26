@@ -225,10 +225,16 @@ jobs:
             echo "FATAL: package arch is neither noarch (apk) nor all (opkg)"; exit 1
           fi
           echo "ARCH_OBSERVED=$ARCH_OBSERVED  (LUCI_PKGARCH:=all -> apk noarch)"
+          # The adbdump above lists the real package path tree of the built .apk.
+          for pat in 'usr/sbin' 'nfs-v4-gen' 'etc/init.d' 'etc/config' 'nfs.lua' 'luci-app-nfs-any' 'nfs-kernel-server-v4' 'nfs-utils-v4' 'mount-utils' 'luci-compat' 'luci-lua-runtime'; do
+            grep -q "$pat" "$META" || { echo "FATAL: '$pat' missing from package metadata/path dump"; exit 1; }
+          done
+          echo "OK: metadata/path dump lists required entries and runtime deps"
 
           # ---- 2) payload check in build tree (apk v3 payload is ADB, not plain tar) ----
-          IPKG_DIR="$(find build_dir -type d -path '*/luci-app-nfs/ipkg-*/luci-app-nfs' | sort | head -n 1)"
-          test -n "$IPKG_DIR" || { echo "FATAL: build_dir ipkg dir not found"; find build_dir -maxdepth 4 -name 'luci-app-nfs' | head -n 20; exit 1; }
+          # Staging dir: newer apk-based trees use .pkgdir/<pkg>, older ones ipkg-<arch>/<pkg>.
+          IPKG_DIR="$(find build_dir -type d \( -path '*/luci-app-nfs/.pkgdir/luci-app-nfs' -o -path '*/luci-app-nfs/ipkg-*/luci-app-nfs' -o -path '*/luci-app-nfs/apk-*/luci-app-nfs' \) | sort | head -n 1)"
+          test -n "$IPKG_DIR" || { echo "FATAL: build_dir package staging dir not found"; find build_dir -maxdepth 5 -name 'luci-app-nfs' | head -n 20; exit 1; }
           echo "IPKG_DIR: $IPKG_DIR"
           echo "--- staged payload tree ---"
           ( cd "$IPKG_DIR" && find . -type f -printf '%m %8s %p\n' | sort -k3 )
