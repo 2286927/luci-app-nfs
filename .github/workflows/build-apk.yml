@@ -64,10 +64,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install zstd
+      - name: Install host build prerequisites
         run: |
           set -euo pipefail
-          command -v zstd >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y -qq zstd; }
+          # zstd: SDK tarball; rsync, libncurses-dev, python3-pyelftools: checked by the
+          # OpenWrt global `prereq` scan (include/prereq-build.mk, uboot/perl prereqs).
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd rsync libncurses-dev python3-pyelftools
 
       - name: Fetch pinned ImmortalWrt 25.12-SNAPSHOT SDK
         run: |
