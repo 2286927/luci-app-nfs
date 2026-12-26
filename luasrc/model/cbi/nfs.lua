@@ -26,9 +26,86 @@ local BAD_FS = {
 	squashfs = true, proc = true, sysfs = true
 }
 
+-- HTML 转义：伪根路径来自配置，可能含 & < > 等字符
+local function esc(text)
+	return (tostring(text or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
 m = Map("nfs", translate("NFSv4 管理"),
 	translate("管理 NFSv4 共享导出与客户端挂载。NFSv4 只认 /etc/exports，" ..
 		"且必须有 fsid=0 伪根；本页保存后会自动生成该文件并重启 nfsd。"))
+
+-- ── 伪根状态（独立段落）──────────────────────────────────────
+-- 这个提示原先挂在 TypedSection "globals" 里面：老配置可能根本没有 globals
+-- 段（升级前的写法是把 fsid=0 写在某条 share 的 options 里），于是整个
+-- globals 段被 LuCI 判为「尚无任何配置」，状态提示跟着不渲染。
+-- 现在它独立成 SimpleSection，且伪根按 /usr/sbin/nfs-v4-gen 的同一规则推断。
+s = m:section(SimpleSection, translate("伪根状态"))
+s.anonymous = true
+
+st = s:option(DummyValue, "_pseudo_state")
+st.rawhtml = true
+st.cfgvalue = function()
+	-- 每次渲染现算：不复用 m.uci（CBI 加载/提交过程中它可能已被 unload），
+	-- 自己开一个新 cursor 读当前 /etc/config/nfs
+	local uci = require("luci.model.uci").cursor()
+	local root = uci:get("nfs", "globals", "pseudo_root")
+	local inferred = false
+
+	if not root or root == "" then
+		-- 与 nfs-v4-gen 的 detect_root 等价：先默认 /mnt；再按 share 段顺序，
+		-- 对 enabled 为真且 options 以逗号包裹后含 ",fsid=0," 的共享取其 path
+		-- （后者覆盖前者，path 为空则忽略），对应 config_foreach detect_root share
+		root = "/mnt"
+		inferred = true
+		uci:foreach("nfs", "share", function(sec)
+			local enabled = string.lower(tostring(sec.enabled or ""))
+			local on = (enabled == "1" or enabled == "on" or enabled == "true"
+				or enabled == "yes" or enabled == "enabled")
+			if not on then return end
+			local opts = "," .. tostring(sec.options or "") .. ","
+			if string.find(opts, ",fsid=0,", 1, true) and sec.path and sec.path ~= "" then
+				root = sec.path
+			end
+		end)
+	end
+
+	local color, body
+	if fs.stat(root, "type") ~= "dir" then
+		color = "#c0392b"
+		body  = string.format(
+			"⚠ 当前伪根 <b>%s</b> 不存在或不是目录，不会生成任何导出。",
+			esc(root))
+	else
+		local fstype = fs_type_of(root) or ""
+		if fstype == "" then
+			color = "#c0392b"
+			body  = string.format(
+				"⚠ 无法识别当前伪根 <b>%s</b> 所在的文件系统，不会生成任何导出。",
+				esc(root))
+		elseif BAD_FS[fstype] then
+			color = "#c0392b"
+			body  = string.format(
+				"⚠ 当前伪根 <b>%s</b> 位于 <b>%s</b> 文件系统，该类型<b>不支持 NFS 导出</b>，" ..
+				"保存后不会生成任何导出。请改为 ext4/f2fs 分区上的目录（例如 <code>/mnt/mmcblk0p1</code>）。",
+				esc(root), esc(fstype))
+		else
+			color = "#27ae60"
+			body  = string.format(
+				"✔ 当前伪根 <b>%s</b> 位于 <b>%s</b> 文件系统，可用于 NFSv4 导出。",
+				esc(root), esc(fstype))
+		end
+	end
+
+	local html = "<div style='color:" .. color .. ";font-size:13px;line-height:1.7;padding:6px 0'>" ..
+		body .. "</div>"
+	if inferred then
+		html = html ..
+			"<div style='color:#888;font-size:11px;line-height:1.5;padding:0 0 6px'>" ..
+			"配置中没有 globals 段，伪根按 nfs-v4-gen 兼容规则由 fsid=0 的共享推断（默认 /mnt）。</div>"
+	end
+	return html
+end
 
 -- ── 全局：伪根 ──────────────────────────────────────────────
 s = m:section(TypedSection, "globals", translate("全局设置"),
@@ -54,31 +131,6 @@ po = s:option(Value, "pseudo_options", translate("伪根导出选项"),
 po.placeholder = "ro,sync,no_subtree_check"
 po.optional    = true
 po.rmempty     = true
-
--- 伪根可用性即时检测：overlay/tmpfs 等内核禁止导出，提前告知而不是等挂载失败
-local pr_now  = m.uci:get("nfs", "globals", "pseudo_root") or "/mnt"
-local pr_type = fs_type_of(pr_now) or fs_type_of("/mnt") or "未知"
-local pr_bad  = BAD_FS[pr_type] and true or false
-
-st = s:option(DummyValue, "_pseudo_state")
-st.rawhtml = true
-st.cfgvalue = function()
-	local color, body
-	if pr_bad then
-		color = "#c0392b"
-		body  = string.format(
-			"⚠ 当前伪根 <b>%s</b> 位于 <b>%s</b> 文件系统，该类型<b>不支持 NFS 导出</b>，" ..
-			"保存后不会生成任何导出。请改为 ext4/f2fs 分区上的目录（例如 <code>/mnt/mmcblk0p1</code>）。",
-			pr_now, pr_type)
-	else
-		color = "#27ae60"
-		body  = string.format(
-			"✔ 当前伪根 <b>%s</b> 位于 <b>%s</b> 文件系统，可用于 NFSv4 导出。",
-			pr_now, pr_type)
-	end
-	return "<div style='color:" .. color .. ";font-size:13px;line-height:1.7;padding:6px 0'>"
-		.. body .. "</div>"
-end
 
 -- ── 共享（导出）──────────────────────────────────────────
 s = m:section(TypedSection, "share", translate("共享目录"),
@@ -167,9 +219,13 @@ dv.cfgvalue = function()
 		body .. "</pre>"
 end
 
--- ── 保存后生成并重启 ──────────────────────────────────────
-local apply = luci.http.formvalue("cbi.apply")
-if apply then
+-- ── 保存提交之后：生成 exports 并重启 nfsd ───────────────────
+-- 原先这里是 `if luci.http.formvalue("cbi.apply") then sys.call(...)`：它在
+-- CBI 模型加载阶段就执行，早于 UCI 提交，于是生成器读到的是旧配置（实测
+-- /etc/exports 比 /etc/config/nfs 早 15 秒落盘）。改为 luci-compat 的提交后
+-- 钩子：Map.parse 先 commit() 成功，再依次调用 on_commit / on_after_commit /
+-- on_before_apply（Node._run_hooks 以 self[f](self) 调用）。
+function m.on_after_commit(self)
 	sys.call("/usr/sbin/nfs-v4-gen >/dev/null 2>&1")
 end
 
